@@ -71,6 +71,7 @@ config :loki_logger_modern,
 | `level` | `:info` | Minimum level of messages sent to Loki (`:debug`, `:info`, `:notice`, `:warning`, `:error`, ...). |
 | `format` | `"$time $metadata[$level] $message\n"` | [`Logger.Formatter`](https://hexdocs.pm/logger/Logger.Formatter.html) format string. |
 | `metadata` | `:all` | Metadata keys included by `$metadata`, or `:all`. |
+| `line_hook` | `nil` | `{module, function, extra_args}` called with every formatted line, which can hold the line back from Loki. See [Line hook](#line-hook). |
 | `max_buffer` | `32` | Number of log entries buffered before they are pushed to Loki. |
 | `flush_interval` | `5_000` | The buffer is also pushed every `flush_interval` milliseconds, so logs aren't held back in quiet periods. `0` disables periodic flushing. |
 | `retry_count` | `0` | How many times a failed push is retried. `0` disables retries, a negative value retries forever. |
@@ -86,6 +87,35 @@ config :loki_logger_modern,
 When the application stops, buffered entries are flushed, the in-flight push is given time to
 finish and queued batches are sent (without retries), all within `shutdown_timeout`
 milliseconds; anything still pending after that is dropped.
+
+### Line hook
+
+`line_hook: {module, function, extra_args}` is called for every log event the handler
+formats, as
+
+```elixir
+apply(module, function, [log_event, line | extra_args])
+```
+
+where `log_event` is the event as `:logger` delivered it (with all its metadata, whatever
+`metadata` is set to) and `line` is the formatted line, a binary, exactly as it would be
+pushed (including the final newline if `format` ends with one). The function answers `:send`
+to push the line or `:skip` to leave it out. A hook that raises, throws, exits or answers
+anything else counts as `:send`.
+
+```elixir
+defmodule MyApp.LokiLineHook do
+  def handle_line(_log_event, line, ignored_text) do
+    if String.contains?(line, ignored_text), do: :skip, else: :send
+  end
+end
+
+config :loki_logger_modern,
+  line_hook: {MyApp.LokiLineHook, :handle_line, ["GET /health"]}
+```
+
+The hook runs in the process that logs, so it should return quickly, and it must not log
+through `Logger`, which would call it again.
 
 ### Delivery errors
 
@@ -104,11 +134,16 @@ handler in question, e.g. for the default console handler:
 
 ### Runtime configuration
 
-`level`, `format` and `metadata` can be changed at runtime:
+`level`, `format`, `metadata` and `line_hook` can be changed at runtime:
 
 ```elixir
 :logger.update_handler_config(:loki_logger_modern, :level, :debug)
 :logger.update_handler_config(:loki_logger_modern, :config, %{format: "$message\n", metadata: :all})
+
+# Set the line hook (`nil` removes it). The other options are kept.
+:logger.update_handler_config(:loki_logger_modern, :config, %{
+  line_hook: {MyApp.LokiLineHook, :handle_line, ["GET /health"]}
+})
 ```
 
 All other options are read once, when the application starts.

@@ -31,18 +31,34 @@ defmodule LokiLoggerModern do
     :ok
   end
 
-  def log(%{meta: meta} = log_event, %{config: %{formatter: formatter}}) do
-    log_event =
+  def log(%{meta: meta} = log_event, %{config: %{formatter: formatter} = config}) do
+    event_to_format =
       case formatter.metadata do
         :all -> %{log_event | meta: Map.drop(meta, @internal_metadata_keys)}
         _keys -> log_event
       end
 
-    line = log_event |> Logger.Formatter.format(formatter) |> IO.iodata_to_binary()
+    line = event_to_format |> Logger.Formatter.format(formatter) |> IO.iodata_to_binary()
     ts_nanos = meta.time * 1_000
 
-    LokiLoggerModern.Buffer.add({ts_nanos, line})
+    case ask_line_hook(config, log_event, line) do
+      :send -> LokiLoggerModern.Buffer.add({ts_nanos, line})
+      :skip -> :ok
+    end
   end
+
+  # Only an explicit :skip holds a line back: a faulty hook must neither lose logs nor crash
+  # `log/2`, as :logger detaches a handler that crashes.
+  defp ask_line_hook(%{line_hook: {module, function, extra_args}}, log_event, line) do
+    case apply(module, function, [log_event, line | extra_args]) do
+      :skip -> :skip
+      _other -> :send
+    end
+  catch
+    _kind, _reason -> :send
+  end
+
+  defp ask_line_hook(_config, _log_event, _line), do: :send
 
   defp build_formatter(format, metadata) do
     # Colors default to IO.ANSI.enabled?(), which is true when running in a terminal;
