@@ -156,6 +156,28 @@ defmodule LokiLoggerModernTest do
     assert lines(request) == ["changed: new metadata"]
   end
 
+  test "a message of characters above 255 is pushed whole, and the handler stays attached",
+       %{port: port} do
+    start_loki_logger(port, max_buffer: 1)
+
+    Logger.error(~c"café ✓")
+
+    assert :loki_logger_modern in :logger.get_handler_ids()
+    assert_receive {:loki_push, _, request}
+    assert lines(request) == ["[error] café ✓"]
+  end
+
+  test "bytes that are not UTF-8 are pushed replaced, and the handler stays attached",
+       %{port: port} do
+    start_loki_logger(port, max_buffer: 1)
+
+    Logger.error(<<"bad ", 0xFF>>)
+
+    assert :loki_logger_modern in :logger.get_handler_ids()
+    assert_receive {:loki_push, _, request}
+    assert lines(request) == ["[error] bad �"]
+  end
+
   test "calls the line hook with the event and the line it formatted", %{port: port} do
     start_loki_logger(port,
       max_buffer: 1,
