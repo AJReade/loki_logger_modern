@@ -114,8 +114,9 @@ config :loki_logger_modern,
   line_hook: {MyApp.LokiLineHook, :handle_line, ["GET /health"]}
 ```
 
-The hook runs in the process that logs, so it should return quickly, and it must not log
-through `Logger`, which would call it again.
+The hook runs in the process that logs, so it should return quickly. A line the hook logs
+through `Logger` is handed to the hook again, so a hook that logs must answer that line
+without logging again.
 
 ### Delivery errors
 

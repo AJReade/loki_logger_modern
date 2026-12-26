@@ -178,6 +178,61 @@ defmodule LokiLoggerModernTest do
     assert lines(request) == ["[error] bad �"]
   end
 
+  test "an event whose arguments do not fit its format is pushed as a FORMAT ERROR line",
+       %{port: port} do
+    start_loki_logger(port,
+      max_buffer: 1,
+      format: "[$level] $message\n",
+      line_hook: {LineHook, :answer, [self(), :send]}
+    )
+
+    :logger.error(~c"~p ~p", [1])
+
+    assert :loki_logger_modern in :logger.get_handler_ids()
+    assert_receive {:line_hook_called, %{msg: {~c"~p ~p", [1]}}, line}
+    assert line == "[error] FORMAT ERROR: {~c\"~p ~p\", [1]}\n"
+    assert_receive {:loki_push, _, request}
+    assert lines(request) == [line]
+
+    # The handler still formats the next event as usual
+    Logger.info("after")
+    assert_receive {:loki_push, _, request}
+    assert lines(request) == ["[info] after\n"]
+  end
+
+  test "a message that cannot be made a string is pushed as a FORMAT ERROR line",
+       %{port: port} do
+    start_loki_logger(port, max_buffer: 1, line_hook: {LineHook, :answer, [self(), :send]})
+
+    # A lone surrogate
+    :logger.error([0xD800])
+
+    assert :loki_logger_modern in :logger.get_handler_ids()
+    assert_receive {:line_hook_called, _, line}
+    assert line == "[error] FORMAT ERROR: {:string, [55296]}"
+    assert_receive {:loki_push, _, request}
+    assert lines(request) == [line]
+  end
+
+  test "a line is dropped, and the handler stays attached, when the stand-in cannot be formatted",
+       %{port: port} do
+    start_loki_logger(port,
+      max_buffer: 1,
+      format: {LokiLoggerModern.LineFormat, :fail_on_errors},
+      line_hook: {LineHook, :answer, [self(), :send]}
+    )
+
+    Logger.error("cannot be formatted")
+
+    assert :loki_logger_modern in :logger.get_handler_ids()
+    refute_receive {:line_hook_called, _, _}, 100
+    refute_receive {:loki_push, _, _}, 200
+
+    Logger.info("formatted")
+    assert_receive {:loki_push, _, request}
+    assert lines(request) == ["formatted"]
+  end
+
   test "calls the line hook with the event and the line it formatted", %{port: port} do
     start_loki_logger(port,
       max_buffer: 1,
