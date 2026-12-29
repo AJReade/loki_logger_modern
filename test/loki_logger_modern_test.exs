@@ -301,6 +301,17 @@ defmodule LokiLoggerModernTest do
     assert lines(request) == ["[info] kept"]
   end
 
+  test "with no line_hook configured, the handler holds a nil hook and sends the line",
+       %{port: port} do
+    start_loki_logger(port, max_buffer: 1)
+
+    Logger.info("no hook")
+
+    assert {:ok, %{config: %{line_hook: nil}}} = :logger.get_handler_config(@app)
+    assert_receive {:loki_push, _, request}
+    assert lines(request) == ["[info] no hook"]
+  end
+
   test "the line hook can be set at runtime", %{port: port} do
     start_loki_logger(port, max_buffer: 1)
 

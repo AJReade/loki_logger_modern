@@ -112,8 +112,7 @@ defmodule LokiLoggerModern.Application do
   end
 
   defp add_handler(level, format, metadata, line_hook) do
-    config = %{format: format, metadata: metadata}
-    config = if line_hook, do: Map.put(config, :line_hook, line_hook), else: config
+    config = %{format: format, metadata: metadata, line_hook: line_hook}
     handler_config = %{config: config, level: level}
 
     case :logger.add_handler(@handler_id, LokiLoggerModern, handler_config) do
