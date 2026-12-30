@@ -20,6 +20,7 @@ defmodule LokiLoggerModern.Application do
     level = Keyword.get(config, :level, :info)
     format = Keyword.get(config, :format, "$time $metadata[$level] $message\n")
     metadata = Keyword.get(config, :metadata, :all)
+    line_hook = Keyword.get(config, :line_hook)
 
     loki_url =
       Keyword.get(config, :loki_host, "http://localhost:3100") <>
@@ -54,7 +55,7 @@ defmodule LokiLoggerModern.Application do
              strategy: :one_for_one,
              name: LokiLoggerModern.Supervisor
            ) do
-      :ok = add_handler(level, format, metadata)
+      :ok = add_handler(level, format, metadata, line_hook)
       {:ok, pid}
     end
   end
@@ -110,11 +111,9 @@ defmodule LokiLoggerModern.Application do
     end
   end
 
-  defp add_handler(level, format, metadata) do
-    handler_config = %{
-      config: %{format: format, metadata: metadata},
-      level: level
-    }
+  defp add_handler(level, format, metadata, line_hook) do
+    config = %{format: format, metadata: metadata, line_hook: line_hook}
+    handler_config = %{config: config, level: level}
 
     case :logger.add_handler(@handler_id, LokiLoggerModern, handler_config) do
       :ok ->
