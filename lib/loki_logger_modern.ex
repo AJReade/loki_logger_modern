@@ -32,7 +32,29 @@ defmodule LokiLoggerModern do
   end
 
   def log(%{meta: meta} = log_event, %{config: %{formatter: formatter}}) do
-    log_event =
+    case line_for(log_event, formatter) do
+      {:ok, line} ->
+        ts_nanos = meta.time * 1_000
+        LokiLoggerModern.Buffer.add({ts_nanos, line})
+
+      # Losing one line is better than losing the handler
+      :error ->
+        :ok
+    end
+  end
+
+  # An event that cannot be formatted gets a stand-in line, made by the same formatter, so it
+  # keeps the configured format.
+  defp line_for(log_event, formatter) do
+    with :error <- format_line(log_event, formatter) do
+      stand_in = {:string, "FORMAT ERROR: " <> inspect(log_event.msg)}
+      format_line(%{log_event | msg: stand_in}, formatter)
+    end
+  end
+
+  # :logger detaches a handler that crashes, so no fault in formatting may escape.
+  defp format_line(%{meta: meta} = log_event, formatter) do
+    event_to_format =
       case formatter.metadata do
         :all -> %{log_event | meta: Map.drop(meta, @internal_metadata_keys)}
         _keys -> log_event
@@ -40,14 +62,14 @@ defmodule LokiLoggerModern do
 
     # Formatted chardata can hold characters above 255 or bytes that are not UTF-8
     line =
-      log_event
+      event_to_format
       |> Logger.Formatter.format(formatter)
       |> Logger.Formatter.prune()
       |> IO.chardata_to_string()
 
-    ts_nanos = meta.time * 1_000
-
-    LokiLoggerModern.Buffer.add({ts_nanos, line})
+    {:ok, line}
+  catch
+    _kind, _reason -> :error
   end
 
   defp build_formatter(format, metadata) do
