@@ -6,6 +6,7 @@ defmodule LokiLoggerModernTest do
   require Logger
 
   alias LokiLoggerModern.FakeLoki
+  alias LokiLoggerModern.LineHook
 
   @app :loki_logger_modern
 
@@ -243,6 +244,127 @@ defmodule LokiLoggerModernTest do
     Logger.info("formatted")
     assert_receive {:loki_push, _, request}
     assert lines(request) == ["formatted"]
+  end
+
+  test "calls the line hook with the event and the line it formatted", %{port: port} do
+    start_loki_logger(port,
+      max_buffer: 1,
+      format: "[$level] $message\n",
+      line_hook: {LineHook, :answer, [self(), :send]}
+    )
+
+    Logger.info("hello hook")
+
+    assert_receive {:line_hook_called, %{level: :info}, "[info] hello hook\n"}
+    assert_receive {:loki_push, _, request}
+    assert lines(request) == ["[info] hello hook\n"]
+  end
+
+  test "the line hook gets the metadata that metadata: :all leaves out of the line",
+       %{port: port} do
+    start_loki_logger(port,
+      max_buffer: 1,
+      format: "$metadata$message",
+      metadata: :all,
+      line_hook: {LineHook, :answer, [self(), :send]}
+    )
+
+    Logger.info("all metadata")
+
+    test_pid = self()
+    assert_receive {:line_hook_called, %{meta: %{pid: ^test_pid}}, line}
+    refute line =~ "pid="
+  end
+
+  test "a line the hook skips never reaches Loki", %{port: port} do
+    start_loki_logger(port,
+      max_buffer: 2,
+      line_hook: {LineHook, :skip_containing, [self(), "skip me"]}
+    )
+
+    Logger.info("skip me")
+    Logger.info("one")
+    Logger.info("two")
+
+    assert_receive {:loki_push, _, request}
+    assert lines(request) == ["[info] one", "[info] two"]
+  end
+
+  test "a hook that raises, throws or exits still sends the line", %{port: port} do
+    for kind <- [:raise, :throw, :exit] do
+      start_loki_logger(port, max_buffer: 1, line_hook: {LineHook, :fail, [self(), kind]})
+
+      Logger.info("after #{kind}")
+
+      assert_receive {:line_hook_called, _, _}
+      assert_receive {:loki_push, _, request}
+      assert lines(request) == ["[info] after #{kind}"]
+      # :logger detaches a handler that crashes.
+      assert {:ok, _} = :logger.get_handler_config(@app)
+    end
+  end
+
+  test "a hook that answers anything else still sends the line", %{port: port} do
+    start_loki_logger(port, max_buffer: 1, line_hook: {LineHook, :answer, [self(), :other]})
+
+    Logger.info("kept")
+
+    assert_receive {:line_hook_called, _, _}
+    assert_receive {:loki_push, _, request}
+    assert lines(request) == ["[info] kept"]
+  end
+
+  test "with no line_hook configured, the handler holds a nil hook and sends the line",
+       %{port: port} do
+    start_loki_logger(port, max_buffer: 1)
+
+    Logger.info("no hook")
+
+    assert {:ok, %{config: %{line_hook: nil}}} = :logger.get_handler_config(@app)
+    assert_receive {:loki_push, _, request}
+    assert lines(request) == ["[info] no hook"]
+  end
+
+  test "the line hook can be set at runtime", %{port: port} do
+    start_loki_logger(port, max_buffer: 1)
+
+    :ok =
+      :logger.update_handler_config(@app, :config, %{
+        line_hook: {LineHook, :answer, [self(), :send]}
+      })
+
+    Logger.info("hooked")
+
+    assert_receive {:line_hook_called, _, "[info] hooked"}
+    assert_receive {:loki_push, _, request}
+    assert lines(request) == ["[info] hooked"]
+  end
+
+  test "the line hook gets the FORMAT ERROR line of an event that cannot be formatted",
+       %{port: port} do
+    start_loki_logger(port,
+      max_buffer: 1,
+      format: "[$level] $message\n",
+      line_hook: {LineHook, :answer, [self(), :send]}
+    )
+
+    :logger.error(~c"~p ~p", [1])
+
+    assert_receive {:line_hook_called, %{msg: {~c"~p ~p", [1]}}, line}
+    assert line == "[error] FORMAT ERROR: {~c\"~p ~p\", [1]}\n"
+  end
+
+  test "a line dropped because even its stand-in cannot be formatted never reaches the hook",
+       %{port: port} do
+    start_loki_logger(port,
+      max_buffer: 1,
+      format: {LokiLoggerModern.LineFormat, :fail_on_errors},
+      line_hook: {LineHook, :answer, [self(), :send]}
+    )
+
+    Logger.error("cannot be formatted")
+
+    refute_receive {:line_hook_called, _, _}, 200
   end
 
   test "keeps pushing after Loki rejects a request" do
