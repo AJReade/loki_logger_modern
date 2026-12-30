@@ -38,7 +38,13 @@ defmodule LokiLoggerModern do
         _keys -> log_event
       end
 
-    line = log_event |> Logger.Formatter.format(formatter) |> IO.iodata_to_binary()
+    # Formatted chardata can hold characters above 255 or bytes that are not UTF-8
+    line =
+      log_event
+      |> Logger.Formatter.format(formatter)
+      |> Logger.Formatter.prune()
+      |> IO.chardata_to_string()
+
     ts_nanos = meta.time * 1_000
 
     LokiLoggerModern.Buffer.add({ts_nanos, line})
