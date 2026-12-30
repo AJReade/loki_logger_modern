@@ -155,6 +155,96 @@ defmodule LokiLoggerModernTest do
     assert lines(request) == ["changed: new metadata"]
   end
 
+  # A telemetry handler with a bug: its head expects a :pass key the event does not carry
+  def handle_order_event(_event, _measurements, %{pass: _pass} = _metadata, _config), do: :ok
+
+  test "a telemetry handler's failure holding an emoji is pushed, and the handler stays attached",
+       %{port: port} do
+    start_loki_logger(port, max_buffer: 1)
+
+    :telemetry.attach(
+      "order-notifications",
+      [:shop, :order, :ready],
+      &__MODULE__.handle_order_event/4,
+      nil
+    )
+
+    # telemetry logs the failure with ~p of the stacktrace, which holds the handler's arguments
+    capture_log(fn ->
+      :telemetry.execute([:shop, :order, :ready], %{}, %{message: "Your order’s ready 🎉"})
+    end)
+
+    assert @app in :logger.get_handler_ids()
+    assert_receive {:loki_push, _, request}
+    assert [line] = lines(request)
+    assert line =~ "has failed and has been detached"
+    assert line =~ "Your order’s ready 🎉"
+  end
+
+  test "a message of characters above 255 is pushed whole, and the handler stays attached",
+       %{port: port} do
+    start_loki_logger(port, max_buffer: 1)
+
+    Logger.error(~c"café ✓")
+
+    assert @app in :logger.get_handler_ids()
+    assert_receive {:loki_push, _, request}
+    assert lines(request) == ["[error] café ✓"]
+  end
+
+  test "bytes that are not UTF-8 are pushed replaced, and the handler stays attached",
+       %{port: port} do
+    start_loki_logger(port, max_buffer: 1)
+
+    Logger.error(<<"bad ", 0xFF>>)
+
+    assert @app in :logger.get_handler_ids()
+    assert_receive {:loki_push, _, request}
+    assert lines(request) == ["[error] bad �"]
+  end
+
+  test "an event whose arguments do not fit its format is pushed as a FORMAT ERROR line",
+       %{port: port} do
+    start_loki_logger(port, max_buffer: 1, format: "[$level] $message\n")
+
+    :logger.error(~c"~p ~p", [1])
+
+    assert @app in :logger.get_handler_ids()
+    assert_receive {:loki_push, _, request}
+    assert lines(request) == ["[error] FORMAT ERROR: {~c\"~p ~p\", [1]}\n"]
+
+    # The handler still formats the next event as usual
+    Logger.info("after")
+    assert_receive {:loki_push, _, request}
+    assert lines(request) == ["[info] after\n"]
+  end
+
+  test "a message that cannot be made a string is pushed as a FORMAT ERROR line",
+       %{port: port} do
+    start_loki_logger(port, max_buffer: 1)
+
+    # A lone surrogate
+    :logger.error([0xD800])
+
+    assert @app in :logger.get_handler_ids()
+    assert_receive {:loki_push, _, request}
+    assert lines(request) == ["[error] FORMAT ERROR: {:string, [55296]}"]
+  end
+
+  test "a line is dropped, and the handler stays attached, when the stand-in cannot be formatted",
+       %{port: port} do
+    start_loki_logger(port, max_buffer: 1, format: {LokiLoggerModern.LineFormat, :fail_on_errors})
+
+    Logger.error("cannot be formatted")
+
+    assert @app in :logger.get_handler_ids()
+    refute_receive {:loki_push, _, _}, 200
+
+    Logger.info("formatted")
+    assert_receive {:loki_push, _, request}
+    assert lines(request) == ["formatted"]
+  end
+
   test "keeps pushing after Loki rejects a request" do
     stop_supervised!(FakeLoki)
     port = FakeLoki.port(start_supervised!({FakeLoki, owner: self(), status: 500}))
